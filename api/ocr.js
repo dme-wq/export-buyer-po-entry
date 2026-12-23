@@ -1,8 +1,14 @@
 const MODELS = [
-  'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite',
-  'gemini-3.5-flash'
+  'gemini-flash-latest',      // Primary: best accuracy & lowest tokens (gemini-3.8-flash, compact JSON, 0 thinking)
+  'gemini-3.5-flash',         // Fallback 1: strong & compact JSON (gemini-3.6-flash, 0 thinking)
+  'gemini-3.1-flash-lite',    // Fallback 2: low-cost lite (0 thinking)
+  'gemini-3.5-flash-lite'     // Fallback 3: lite (no thinkingConfig)
 ];
+
+const NO_THINKING_CONFIG_MODELS = new Set([
+  'gemini-3.5-flash-lite',
+  'gemini-flash-lite-latest'
+]);
 
 const RETRYABLE_STATUSES = new Set([404, 429, 500, 502, 503, 504]);
 
@@ -11,6 +17,13 @@ async function callGeminiWithFallback(apiKey, requestBody) {
 
   for (const model of MODELS) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+    const baseGenConfig = requestBody.generationConfig || {};
+    const modelBody = {
+      ...requestBody,
+      generationConfig: NO_THINKING_CONFIG_MODELS.has(model)
+        ? { ...baseGenConfig }
+        : { ...baseGenConfig, thinkingConfig: { thinkingBudget: 0 } }
+    };
 
     try {
       const response = await fetch(url, {
@@ -19,7 +32,7 @@ async function callGeminiWithFallback(apiKey, requestBody) {
           'Content-Type': 'application/json',
           'x-goog-api-key': apiKey
         },
-        body: JSON.stringify(requestBody)
+        body: JSON.stringify(modelBody)
       });
 
       const data = await response.json().catch(() => ({}));
@@ -96,7 +109,8 @@ Return ONLY the short name as a plain string without any extra text or quotes.
       `;
 
       const { text } = await callGeminiWithFallback(apiKey, {
-        contents: [{ parts: [{ text: promptText }] }]
+        contents: [{ parts: [{ text: promptText }] }],
+        generationConfig: { temperature: 0 }
       });
 
       return res.status(200).json({ shortName: text.replace(/["'`]/g, '').trim().toUpperCase() });
@@ -111,7 +125,7 @@ Return ONLY the short name as a plain string without any extra text or quotes.
 
     const rulesArray = Array.isArray(learnedRules) ? learnedRules : [];
     const rulesContext = rulesArray.length > 0
-      ? `\nPAST USER CORRECTIONS (LEARNED RULES):\nThe following are manual corrections the user made to your past extractions. Pay very close attention to them.\n${JSON.stringify(rulesArray, null, 2)}\n\nIf the current document is from the same buyer/retailer, YOU MUST deduce why the user made the correction (e.g. they prefer ETA instead of ETD) and apply that logic here to get it right.\n`
+      ? `\nPAST USER CORRECTIONS (LEARNED RULES):\nThe following are manual corrections the user made to your past extractions. Pay very close attention to them.\n${JSON.stringify(rulesArray)}\n\nIf the current document is from the same buyer/retailer, YOU MUST deduce why the user made the correction (e.g. they prefer ETA instead of ETD) and apply that logic here to get it right.\n`
       : '';
 
     const promptText = `
@@ -135,7 +149,7 @@ CRITICAL RULE — DATES
 Ex-Factory Date is often related to the expected arrival date (ETA) relevant to the application's business process, NOT automatically ETD. Do not blindly assume Ex-Factory = ETD. Look at the whole document.
 ${rulesContext}
 
-Return ONLY a valid JSON object matching these keys. If a field is not found, leave it as an empty string "". Do not include markdown tags like \`\`\`json.
+Return ONLY a valid minified single-line JSON object (no extra spaces/newlines) matching these keys. If a field is not found, leave it as an empty string "". Do not include markdown tags like \`\`\`json.
     `;
 
     const requestBody = {
